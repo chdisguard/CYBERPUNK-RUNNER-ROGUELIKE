@@ -41,3 +41,27 @@ TagManager:
   - name: Default
     uniqueID: 0
     locked: 0
+  - name: Skyline
+    uniqueID: 132041101
+    locked: 0
+  - name: Background
+    uniqueID: 132041102
+    locked: 0
+  - name: Ground
+    uniqueID: 132041103
+    locked: 0
+  - name: Actors
+    uniqueID: 132041104
+    locked: 0
+  - name: Threats
+    uniqueID: 132041105
+    locked: 0
+  - name: Effects
+    uniqueID: 132041106
+    locked: 0
+  - name: Foreground
+    uniqueID: 132041107
+    locked: 0
+  - name: HUD
+    uniqueID: 132041108
+    locked: 0
