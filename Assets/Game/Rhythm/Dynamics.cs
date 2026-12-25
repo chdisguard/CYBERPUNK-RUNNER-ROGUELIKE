@@ -55,6 +55,11 @@ namespace Neon.Rhythm
         {
             double end = Math.Max(0, Math.Min(seconds,Duration));
             double width = Math.Min(end,WindowSeconds(scale));
+            if(timeline!=null)
+            {
+                double span=WindowSeconds(scale)/beatSeconds;
+                width=Math.Min(end,end-Seconds(Beat(end)-span));
+            }
             if (width <= 0) return default;
             double start = end-width;
             var a = Evaluate(start);

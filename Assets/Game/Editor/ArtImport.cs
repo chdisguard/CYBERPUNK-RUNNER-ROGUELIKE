@@ -117,7 +117,7 @@ public class ArtImport : AssetPostprocessor
         {
             var dot=new GameObject("Guide").AddComponent<SpriteRenderer>();
             Place(dot.gameObject,pos.x,pos.y);
-            dot.sprite=Resources.Load<Sprite>("Surface/Dot");
+            dot.sprite=Resources.Load<Sprite>("Sprites/Effects/Dot");
             dot.sortingLayerName="Effects";dot.color=Color.cyan;
             dot.transform.localScale=new Vector3(width,1,1);
         }

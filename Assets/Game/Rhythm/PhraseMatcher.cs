@@ -38,14 +38,15 @@ namespace Neon.Rhythm
         }
 
         public static List<Phrase> Find(List<SoundFrame> frames, double dt, double length,
-            double first, double bar, int meter, int minBars, int maxBars, float threshold)
+            double first, double bar, int meter, int minBars, int maxBars, float threshold, TrackTempo timeline=null)
         {
             var result = new List<Phrase>();
-            int count = (int)Math.Floor((length-first)/bar + .001);
+            double Time(double bars)=>timeline?.Seconds(bars*meter)??(first+bar*bars);
+            int count=(int)Math.Floor((timeline!=null?timeline.Beat(length)/meter:(length-first)/bar)+.001);
             if (count < 2*minBars) return result;
             int resolution = meter*2;
             var slices = new Slice[count*resolution];
-            int Frame(int i) => (int)Math.Round((first+bar*i/resolution)/dt);
+            int Frame(int i) => (int)Math.Round(Time((double)i/resolution)/dt);
             for (int i = 0; i < slices.Length; i++)
                 slices[i] = new Slice(frames,Frame(i),Frame(i+1));
 
@@ -99,7 +100,7 @@ namespace Neon.Rhythm
                         total += score;
                     }
                     if (j != span) continue;
-                    result.Add(new Phrase(first+b*bar, Math.Min(length,first+(b+span)*bar),
+                    result.Add(new Phrase(Time(b), Math.Min(length,Time(b+span)),
                         id+1, ++occurrence,total/span));
                     for (int k = b; k < b+span; k++) taken[k] = true;
                     b += span-1;

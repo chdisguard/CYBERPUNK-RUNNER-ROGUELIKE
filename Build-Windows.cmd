@@ -17,5 +17,5 @@ if errorlevel 1 (
     echo Build failed. See Logs\Build-Windows.log
     exit /b 1
 )
-if not exist "Builds\Windows\CyberpunkRunner.exe" exit /b 1
-echo Ready: "%CD%\Builds\Windows\CyberpunkRunner.exe"
+if not exist "Builds\Windows\NeoRunner.exe" exit /b 1
+echo Ready: "%CD%\Builds\Windows\NeoRunner.exe"

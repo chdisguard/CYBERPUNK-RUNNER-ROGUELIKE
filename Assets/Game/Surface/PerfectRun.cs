@@ -19,7 +19,7 @@ namespace Neon.Surface
             last=int.MinValue;
         }
 
-        public bool Tick(float beat,double period,int meter,Balance b,bool pressed)
+        public bool Tick(float beat,double period,int meter,Balance b,bool pressed,bool onCue=false)
         {
             float ms=(float)period*1000;
             if(ms<=0)return false;
@@ -29,7 +29,7 @@ namespace Neon.Surface
             if(Count>0 && time>last+1+window)Break();
             if(!pressed)return false;
             int nearest=Mathf.RoundToInt(time);
-            if(Mathf.Abs(time-nearest)>window){Break();return false;}
+            if(Mathf.Abs(time-nearest)>window){if(!onCue)Break();return false;}
             if(nearest==last)return false;
             if(Count>0 && nearest!=last+1)Break();
             last=nearest;

@@ -19,13 +19,29 @@ namespace Neon.Rhythm
         public Phrase NextPhrase { get; private set; }
         int index;
 
-        internal void Install(MusicMap map)
+        // The planner can read the same markers before the live preview fires.
+        System.Collections.Generic.IReadOnlyList<(double time,bool rising)> shifts;
+        public int EnergyShift(double from,double until)
         {
+            if(shifts==null)return 0;
+            int lo=0,hi=shifts.Count;
+            while(lo<hi)
+            {
+                int mid=(lo+hi)/2;
+                if(shifts[mid].time<from)lo=mid+1;else hi=mid;
+            }
+            if(lo==shifts.Count || shifts[lo].time>=until)return 0;
+            return shifts[lo].rising?1:-1;
+        }
+
+        internal void Install(MusicMap map,TempoStream stream=null)
+        {
+            shifts=stream?.Changes;
             Map = map;
             MapReady?.Invoke(map);
         }
 
-        internal void Suggest(IntroCue cue) => LongIntro?.Invoke(cue);
+        internal void Suggest(IntroCue cue) { Intro=cue; LongIntro?.Invoke(cue); }
 
         internal void Sample(double time)
         {
@@ -46,6 +62,7 @@ namespace Neon.Rhythm
             }
         }
 
+        public IntroCue Intro {get;private set;}
         public Pulse Current { get; private set; }
 
         internal void Rewind()
@@ -59,6 +76,8 @@ namespace Neon.Rhythm
             Current = default;
             Mood = default;
             CurrentPhrase = NextPhrase = default;
+            Intro=default;
+            shifts=null;
             Map = null;
             index = 0;
             ResetTimeline?.Invoke();

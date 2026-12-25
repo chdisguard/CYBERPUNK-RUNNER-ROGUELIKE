@@ -22,7 +22,7 @@ namespace Neon.Rhythm
         public Atmosphere variationWeights = MusicMap.EqualWeights;
         public float Progress { get; private set; }
 
-        public IEnumerator Prepare(AudioClip clip, double first, double bpm, int meter, RhythmEvents bus)
+        public IEnumerator Prepare(AudioClip clip, double first, double bpm, int meter, RhythmEvents bus, TempoStream stream=null,bool automatic=true)
         {
             Progress = 0;
             int rate = clip.frequency, channels = clip.channels, length = clip.samples;
@@ -42,6 +42,7 @@ namespace Neon.Rhythm
                 int until = Math.Min(start+stride,length)-origin;
                 var work = Task.Run(() =>
                 {
+                    stream?.Push(pcm,from,until,channels);
                     for (int i = from; i < until; i += hop)
                         frames.Add(reader.Read(pcm,i,channels,capacity));
                 });
@@ -49,26 +50,32 @@ namespace Neon.Rhythm
                 if (work.IsFaulted) { Debug.LogException(work.Exception); yield break; }
                 Progress = .9f*(origin+until)/length;
             }
+            var fit=stream?.Finish(first,bpm,meter,(double)length/rate,automatic);
+            if(fit!=null)
+            {
+                first=fit.First;
+                bpm=60/(fit.Seconds(1)-first);
+            }
             int min = minBars, max = Math.Max(min,maxBars);
             float threshold = similarity, smooth = smoothingSeconds;
             float a = loudnessWeight, b = attackWeight, c = lowEndWeight, k = tensionWeight;
             var weights = variationWeights;
             var build = Task.Run(() => new MusicMap(frames,(double)hop/rate,(double)length/rate,
-                first,60*meter/bpm,meter,min,max,threshold,smooth,a,b,c,k,weights));
+                first,60*meter/bpm,meter,min,max,threshold,smooth,a,b,c,k,weights,fit));
             while (!build.IsCompleted) yield return null;
             if (build.IsFaulted) { Debug.LogException(build.Exception); yield break; }
             Progress = 1;
-            bus.Install(build.Result);
+            bus.Install(build.Result,stream);
             double beat = 60/bpm;
             var levels = new double[introBeats*4];
             for (int i = 0; i < levels.Length; i++)
             {
-                int index = (int)((first+beat*i)*rate/hop);
+                int index = (int)((fit?.Seconds(i)??(first+beat*i))*rate/hop);
                 if (index >= frames.Count) break;
                 levels[i] = frames[index].Energy;
             }
             int intro = MusicContext.IntroLength(levels,introBeats,introRise);
-            if (intro > 0) bus.Suggest(new IntroCue(first,first+intro*beat,holdBeats));
+            if (intro > 0) bus.Suggest(new IntroCue(first,fit?.Seconds(intro)??(first+intro*beat),holdBeats));
         }
     }
 }

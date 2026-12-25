@@ -1,219 +1,255 @@
 using System.Collections.Generic;
-using Neon.Rhythm;
 using UnityEngine;
-using static Neon.Surface.Kind;
+using Answer=Neon.Surface.SurfacePacing.Answer;
 
 namespace Neon.Surface
 {
-    public readonly struct Pattern
-    {
-        public readonly Kind Main;
-        public readonly int Meter,Count,Length,Contact;
-        public readonly float Anchor,Height;
-        public Pattern(Kind kind,int meter,Balance b,float x,float y,int contact,int count)
-        {
-            Main=kind;Meter=meter;Count=count;Anchor=x;Height=y;Contact=contact;
-            Length=kind switch
-            {
-                Dart=>contact+count+1,Gunner=>2*meter+b.bursts*3+2,
-                Shell=>contact+2,Laser=>5,Car=>6,Bot=>contact+2*meter+3,
-                Ninja=>7,Bike=>14,Truck=>6,Turret=>contact+5,Cop=>11,_=>5
-            };
-        }
-    }
-
-    // One score per phrase. Alternate casts keep the same response windows.
+    // One score per phrase. Dates in the queue are track beats, including fractions.
     public sealed class Conductor
     {
-        enum Answer { Jump, Slide, Deflect, Pair, Precision, Terrain, Overhead, Chase, Volley, Pass, Swarm }
-        // A precision cue reserves a charge and a shot before either opponent can attack.
-        // On a full magazine the charge input becomes the first shot instead.
-        readonly struct Cue
-        {
-            public readonly Pattern A,B;
-            public readonly bool Precision;
-            public Cue(Pattern a,Pattern b,bool precision){A=a;B=b;Precision=precision;}
-        }
-        // Both casts are authored at once. Empty slots are part of the score.
         sealed class Phrase
         {
-            public readonly Dictionary<int,Cue> slots=new();
-            public int enemies,unchanged,pass;
-            public bool AllowSolo=>5*(unchanged+1)<=enemies+1;
-
-            public void Record(int offset,Cue cue)
-            {
-                slots[offset]=cue;
-                if(cue.A.Length==0 || cue.A.Main>=Bolt)return;
-                enemies++;
-                if(cue.A.Main==cue.B.Main)unchanged++;
-            }
+            public readonly List<(float start,Pattern a,Pattern b)> cast=new();
+            public readonly List<Decision> steps=new();
+            public int visits;
+            public float load;
         }
 
-        readonly Dictionary<int,Phrase> phrases=new();
-        int currentId,previousOffset=int.MinValue;
-        readonly HashSet<int> busy=new();
+        readonly Dictionary<(Region,int,int),Phrase> phrases=new();
+        Region area;
+        RegionSettings regions;
+        float firstSpawn;
+        readonly List<(float start,Pattern plan)> queue=new();
+        readonly List<Decision> cues=new();
         readonly System.Random random;
-        readonly Balance balance;
+        readonly Balance rules;
         readonly int meter;
-        readonly SurfacePacing.Mode profile;
-        int previous=-20,lastSpecial=-20,shellReady,copReady;
-        Answer last;
-        public Conductor(Balance rules,int beatsPerBar,SurfacePacing.Mode difficulty,int seed)
-        {
-            balance=rules;meter=Mathf.Max(1,beatsPerBar);profile=difficulty;
-            random=new System.Random(seed);
-        }
-
+        readonly SurfacePacing.Direction weights;
+        readonly ActionPlanner planner;
+        readonly int simultaneous;
+        int next;
+        float lastBonus=-100;
+        float previewBeat=-100;
+        bool rising;
         float Range(Vector2 limits)=>Mathf.Lerp(limits.x,limits.y,(float)random.NextDouble());
 
-        Cue Compose(Answer action)
+        public Conductor(Balance rules,int beatsPerBar,SurfacePacing.Mode difficulty,int seed,SurfacePacing.Direction direction=null)
         {
-            Kind a,b;
-            int beat=2,n=balance.swarm;
-            switch(action)
-            {
-                case Answer.Jump:a=Bot;b=Ninja;beat=4;break;
-                case Answer.Slide:a=Car;b=Truck;beat=3;break;
-                case Answer.Deflect:a=Shell;b=Bot;break;
-                case Answer.Precision:a=Ninja;b=Turret;beat=4;break;
-                case Answer.Pair:a=Turret;b=Dart;n=2;beat=meter+3;break;
-                case Answer.Overhead:a=b=Laser;beat=4;break;
-                case Answer.Chase:a=b=Cop;beat=3;break;
-                case Answer.Volley:a=b=Gunner;beat=2*meter+1;break;
-                case Answer.Pass:a=b=Bike;break;
-                case Answer.Swarm:a=b=Dart;beat=meter+n+1;break;
-                default:
-                    a=b=(Kind)random.Next((int)Barrier,(int)Pit+1);
-                    // Quantize the contact, never the road velocity. Leave an extra
-                    // half beat outside the camera for the first simulation frame.
-                    beat=Road.Lead(balance);
-                    break;
-            }
-            float x=Range(a==Shell?balance.shellRange:a==Gunner?balance.gunnerRange:balance.dartRange);
-            float y=Range(balance.flightHeight);
-            var first=new Pattern(a,meter,balance,x,y,beat,n);
-            var second=new Pattern(b,meter,balance,x,y,beat,n);
-            bool precision=action==Answer.Precision;
-            return random.Next(2)==0?new Cue(first,second,precision):new Cue(second,first,precision);
+            this.rules=rules;meter=Mathf.Max(1,beatsPerBar);
+            weights=direction??new SurfacePacing.Direction();
+            random=new System.Random(seed);
+            planner=new ActionPlanner(rules,meter,weights,difficulty);
+            simultaneous=difficulty.simultaneous;
         }
 
-        // Include failure paths for a missed shot and the full duration of each hold.
-        IEnumerable<int> Hits(Pattern p)
+        public void Loop()
         {
-            yield return p.Contact;
-            switch(p.Main)
-            {
-                case Dart:for(int i=1;i<p.Count;i++)yield return p.Contact+i;break;
-                case Turret:case Truck:case Pit:yield return p.Contact+1;break;
-                case Cop:yield return 6;yield return 9;break;
-                case Bike:for(int i=0;i<6;i++)yield return 5+i+i/3;break;
-                case Gunner:
-                    for(int i=1;i<balance.bursts*2;i++)yield return p.Contact+i+i/2;
-                    yield return p.Length-1;break;
-            }
+            next=0;queue.Clear();cues.Clear();lastBonus=previewBeat=-100;
         }
 
-        bool Crosses(Pattern p,int offset,int cycle)
+        internal bool OnCue(float beat,float window,bool up,bool down,bool cut,bool fire)
         {
-            foreach(int hit in Hits(p))if(offset+hit>cycle)return true;
+            for(int i=cues.Count-1;i>=0;i--)
+            {
+                var cue=cues[i];
+                if(cue.At<beat-window){cues.RemoveAt(i);continue;}
+                if(cue.At>beat+window)continue;
+                if(cue.Input switch
+                {
+                    InputBeat.Jump=>up,InputBeat.Slide=>down,InputBeat.Sword=>cut,_=>fire
+                })return true;
+            }
             return false;
         }
 
-        bool Fits(Pattern p,int now,List<Encounter> live)
+        public void Preview(float beat,bool up)
         {
-            foreach(var e in live)
-            {
-                var old=e.Plan.Main;
-                if(old==p.Main && !e.Idle && !e.Actors[0].Gone)return false;
-                if(e.Idle)
-                {
-                    if(old==Shell && p.Main<=Gunner && Mathf.Abs(e.Actors[0].X-p.Anchor)<42)return false;
-                    continue;
-                }
-                if(old<=Gunner && p.Main<=Gunner && Mathf.Abs(e.Plan.Anchor-p.Anchor)<54)return false;
-                if(old>=Car && old<=Turret && p.Main>=Gap)return false;
-                if(old>=Gap && p.Main>=Car && p.Main<=Turret)return false;
-            }
-            foreach(int hit in Hits(p))
-                for(int d=-1;d<=1;d++)
-                    if(busy.Contains(now+hit+d))return false;
-            return true;
+            previewBeat=beat;rising=up;
+            if(!up)queue.RemoveAll(item=>item.plan.Bonus && item.start>=beat-1);
         }
 
-        public Pattern Next(int now,int id,int offset,float drive,float bpm,MusicMap map,
-            double seconds,float confidence,List<Encounter> live,int cycle=0)
-        {
-            busy.Remove(now-4);
-            if(!phrases.TryGetValue(id,out var phrase))
-            {
-                phrase=new Phrase();
-                phrases.Add(id,phrase);
-            }
-            else if((id>0 && currentId!=id) || offset<=previousOffset && currentId==id || id<0 && offset==0)phrase.pass++;
-            currentId=id;
-            previousOffset=offset;
+        public void Prepare(float beat,SurfaceScore music,float level,float tempo)
+            =>Prepare(beat,music,level,tempo,null,0);
 
-            if(!phrase.slots.TryGetValue(offset,out var cue))
+        internal void Prepare(float beat,SurfaceScore music,float level,float tempo,RegionRoute route,float carry)
+        {
+            area=route?.Current??Region.Surface;
+            regions=route?.Settings;
+            firstSpawn=route==null?0:Mathf.Max(0,route.PlayFrom-carry);
+            int until=music.End;
+            if(route!=null)
             {
-                if(phrase.pass!=0 && id>0)return default;
-                float load=Mathf.Clamp01(.68f*drive+profile.load+balance.pressure-.62f-
-                    Mathf.Max(0,bpm-155)/350);
-                int gap=Mathf.RoundToInt(Mathf.Lerp(5,1,load));
-                int active=0;
-                foreach(var e in live)if(!e.Idle && !e.Actors[0].Gone)active++;
-                if(active<Mathf.Min(profile.simultaneous,load>.68f?3:2) && (active==0 || now-previous>=gap))
+                if(route.Choosing || route.Crossing)
                 {
-                    bool special=phrase.AllowSolo && now-lastSpecial>=meter;
-                    float best=float.NegativeInfinity;
-                    for(var action=Answer.Jump;action<=Answer.Swarm;action++)
-                    {
-                        if(action>Answer.Terrain && !special)continue;
-                        if(action==Answer.Precision && (busy.Contains(now) || busy.Contains(now+1)
-                            || busy.Contains(now+2) || busy.Contains(now+3) || balance.shotBeats>1))continue;
-                        var option=Compose(action);
-                        if(option.A.Main<Bolt && option.A.Main==option.B.Main && !phrase.AllowSolo)continue;
-                        // Keep the last compulsory response clear of the next cycle's opening.
-                        // Actors may still be on screen when the next phrase begins.
-                        if(cycle>0 && (Crosses(option.A,offset,cycle)||Crosses(option.B,offset,cycle)))continue;
-                        // Both arrangements must leave a pursuer ready for its next cue.
-                        if((option.A.Main==Shell || option.B.Main==Shell) && now<shellReady)continue;
-                        if(option.A.Main==Cop && now<copReady)continue;
-                        if(!Fits(option.A,now,live)||!Fits(option.B,now,live))continue;
-                        float score=(float)random.NextDouble()-(last==action?.7f:0);
-                        if(action==Answer.Terrain)score+=.15f-load*.3f;
-                        if(action>Answer.Terrain)score+=1.2f;
-                        foreach(var actor in live)
-                            if(actor.Idle && (option.A.Main==actor.Plan.Main || option.B.Main==actor.Plan.Main))
-                                score+=Mathf.Min(1.6f,.08f*actor.Actors[0].AttackAge);
-                        if(action==Answer.Pair || action==Answer.Volley)score+=load-.5f;
-                        if(map!=null)
-                        {
-                            double at=seconds+option.A.Contact*60/bpm;
-                            var mood=map.Evaluate(at);
-                            var pulse=map.DynamicsAt(at,MusicWindow.Beat);
-                            score+=(.5f+.5f*Mathf.Clamp01(confidence))*
-                                ((action<=Answer.Slide?mood.Bass:mood.Attack)+
-                                .35f*mood.Tension+.2f*Mathf.Clamp01(pulse.Variation));
-                        }
-                        if(score<=best)continue;
-                        best=score;cue=option;
-                    }
+                    queue.Clear();cues.Clear();rising=false;
+                    return;
                 }
-                phrase.Record(offset,cue);
+                if(!float.IsInfinity(route.QuietAt))
+                    until=Mathf.Min(until,Mathf.FloorToInt(route.QuietAt-carry));
+                next=Mathf.Max(next,Mathf.CeilToInt(firstSpawn));
             }
-            var plan=(phrase.pass&1)==0?cue.A:cue.B;
-            if(plan.Length==0)return default;
-            if(cue.A.Main==Shell || cue.B.Main==Shell)shellReady=now+4;
-            if(cue.A.Main==Cop)copReady=now+11;
-            if(plan.Main<Bolt && cue.A.Main==cue.B.Main)lastSpecial=now;
-            previous=now;
-            last=plan.Main>=Barrier?Answer.Terrain:plan.Main==Dart||plan.Main==Turret?
-                Answer.Pair:plan.Contact==4?Answer.Jump:plan.Contact==3?Answer.Slide:Answer.Deflect;
-            if(cue.Precision){busy.Add(now+1);busy.Add(now+2);}
-            foreach(int hit in Hits(cue.A))busy.Add(now+hit);
-            foreach(int hit in Hits(cue.B))busy.Add(now+hit);
-            return plan;
+            int horizon=Mathf.Max(meter*2+1,meter+rules.swarm+3,AirUnits.CarLead(rules),
+                rules.shellLeadBeats,Road.Lead(rules));
+            while(next<until && next<=beat+horizon)
+            {
+                int length=Mathf.Min(until-next,music.Segment(next,out int key));
+                int ticks=length*music.Division;
+                float sum=0;
+                var points=new List<Accent>(ticks);
+                for(int i=0;i<ticks;i++)
+                {
+                    var point=music.Sample(next+(float)i/music.Division,level,tempo);
+                    sum+=point.Load;
+                    points.Add(point);
+                }
+                Schedule(next,key,length,music.Division,points,sum/ticks);
+                next+=length;
+            }
+        }
+
+        internal void Schedule(int origin,int id,int length,int division,List<Accent> points,float load)
+        {
+            if(!phrases.TryGetValue((area,id,length),out var phrase))
+            {
+                phrase=new Phrase{load=load};
+                var lines=planner.Write(points,origin,length,division,area,regions,firstSpawn);
+                Cast(lines,phrase,origin);
+                phrases.Add((area,id,length),phrase);
+            }
+            foreach(var step in phrase.steps)
+                cues.Add(new Decision(origin+step.At,step.Input));
+            bool alternate=(phrase.visits&1)!=0;
+            foreach(var slot in phrase.cast)
+            {
+                var plan=alternate?slot.b:slot.a;
+                // Start assembling on a whole pulse, even for a syncopated contact.
+                float spawn=origin+slot.start;
+                if(spawn>=firstSpawn)queue.Add((plan.Main==Kind.Dart?Mathf.Floor(spawn):spawn,plan));
+            }
+            if(phrase.visits++>0 && load>phrase.load+weights.repeatBonusGate)
+            {
+                // Add an optional, non-attacking target only in a gap in the core.
+                foreach(var point in points)
+                {
+                    if(point.Stage==Passage.Rest || point.Beat<origin+2 || point.Beat>origin+length-2)continue;
+                    float local=point.Beat-origin;
+                    if(phrase.cast.Exists(x=>Mathf.Abs(x.start+x.a.Contact-local)<1.5f))continue;
+                    Bonus(point.Beat);
+                    break;
+                }
+            }
+            queue.Sort((a,b)=>a.start.CompareTo(b.start));
+        }
+
+        void Bonus(float beat)
+        {
+            if(area==Region.Carriage || beat-2<firstSpawn || beat-lastBonus<Mathf.Max(2*meter,rules.bonusOrbitBeats+3))return;
+            lastBonus=beat;
+            queue.Add((beat-2,new Pattern(Kind.Dart,meter,rules,Range(rules.dartRange),62,2,1,true)));
+        }
+
+        public bool Take(float beat,List<Encounter> live,out float start,out Pattern plan)
+        {
+            if(rising && previewBeat>=beat+2 && previewBeat-beat<=3)
+            {
+                rising=false;
+                Bonus(previewBeat);
+                queue.Sort((a,b)=>a.start.CompareTo(b.start));
+            }
+            while(queue.Count>0 && queue[0].start<=beat+.0001f)
+            {
+                (start,plan)=queue[0];
+                queue.RemoveAt(0);
+                if(plan.Bonus)
+                {
+                    int active=0;
+                    bool occupied=false;
+                    foreach(var wave in live)
+                    {
+                        if(!wave.Idle)active++;
+                        if(wave.Plan.Main<=Kind.Laser || wave.Plan.Main==Kind.Turret && wave.Plan.FormationSize>wave.Plan.Count)occupied=true;
+                    }
+                    if(occupied || active>=simultaneous)continue;
+                }
+                return true;
+            }
+            start=0;plan=default;return false;
+        }
+
+        void Cast(List<ActionLine> lines,Phrase phrase,int origin)
+        {
+            // Budget fixed performers across the phrase, regardless of contact order.
+            int enemies=0,unchanged=0,reserved=lines.FindAll(x=>x.Extended).Count;
+            lines.Sort((a,b)=>a.Extended==b.Extended?a.Contact.CompareTo(b.Contact):a.Extended.CompareTo(b.Extended));
+            int remaining=lines.Count-reserved;
+            
+            foreach(var line in lines)
+            {
+                if(!line.Extended)remaining--;
+                var action=line.Action;
+                // A short phrase cannot afford an unchanged group. Keep the
+                // opening pair with an interchangeable turret on the reprise.
+                if(action==Answer.Swarm && line.Offsets!=null && (unchanged+1)*5>enemies+1)
+                {
+                    action=Answer.Pair;
+                    line.Offsets=new[]{0f,line.Offsets[1]};
+                    line.Steps.RemoveRange(2,line.Steps.Count-2);
+                }
+                float top=float.NegativeInfinity;
+                var options=new List<(SurfacePacing.Role role,float score)>();
+                foreach(var role in weights.roles)
+                {
+                    if(role.weight<=0)continue;
+                    bool terrain=role.action==Answer.Terrain;
+                    bool street=area==Region.Surface;
+                    if(!street && (role.first==Kind.Car || role.alternate==Kind.Car))continue;
+                    if(area==Region.Carriage && !terrain && action!=Answer.Precision)continue;
+                    if(terrain)
+                    {
+                        if(action!=Answer.Slide && enemies+remaining<4*reserved)continue;
+                        if(action!=Answer.Jump && action!=Answer.Slide || Road.Lead(rules)>origin+line.Contact-firstSpawn)continue;
+                    }
+                    else if(role.action!=action || role.first>=Kind.Bolt || role.alternate>=Kind.Bolt)continue;
+                    if(!terrain && role.first==role.alternate && (unchanged+1)*5>enemies+1)continue;
+                    float fit=Mathf.Log(role.weight)+(line.Heavy==role.heavy?weights.tieWindow:0);
+                    if(role.first==Kind.Car || role.alternate==Kind.Car)fit+=line.Hold*weights.holdBias;
+                    if(terrain && area==Region.Underground && action==Answer.Jump)fit-=regions.stationGround;
+                    if(terrain && line.Climax)fit-=weights.repetitionPenalty;
+                    top=Mathf.Max(top,fit);
+                    options.Add((role,fit));
+                }
+                if(options.Count==0)continue;
+                options.RemoveAll(x=>x.score<top-weights.tieWindow);
+                var chosen=options[random.Next(options.Count)].role;
+                Kind a=chosen.first,b=chosen.alternate;
+                int lead=line.Offsets==null?line.Lead:Pattern.FormationSlot(line.Offsets,line.Offsets.Length-1)+2;
+                if(chosen.action==Answer.Terrain)
+                {
+                    var valid=new List<Kind>();
+                    foreach(var kind in weights.terrain)
+                        if(kind==Kind.PulseLaser || (action==Answer.Slide?kind==Kind.Roof:
+                           kind==Kind.Barrier || kind==Kind.Gap || kind==Kind.Pit))valid.Add(kind);
+                    if(valid.Count==0)continue;
+                    a=b=area==Region.Carriage?Kind.Roof:valid[random.Next(valid.Count)];
+                    lead=a==Kind.PulseLaser?Mathf.CeilToInt(rules.pulseCharge):Road.Lead(rules);
+                }
+                else
+                {
+                    enemies++;
+                    if(a==b)unchanged++;
+                    bool preferCar=line.Hold*weights.holdBias>weights.tieWindow && (a==Kind.Car || b==Kind.Car);
+                    if(preferCar?b==Kind.Car:line.Offsets!=null?b==Kind.Dart:random.Next(2)==0)
+                        (a,b)=(b,a);
+                }
+                float[] offsets=line.Offsets;
+                int count=offsets?.Length??(action==Answer.Pair?2:rules.swarm);
+                float x=Range(a==Kind.Shell || b==Kind.Shell?rules.shellRange:
+                    a==Kind.Gunner?rules.gunnerRange:rules.dartRange);
+                float y=Range(rules.flightHeight);
+                phrase.steps.AddRange(line.Steps);
+                phrase.cast.Add((line.Contact-lead,new Pattern(a,meter,rules,x,y,lead,count,offsets:offsets,phase:line.Contact%1),
+                    new Pattern(b,meter,rules,x,y,lead,count,offsets:offsets,phase:line.Contact%1)));
+            }
         }
     }
 }

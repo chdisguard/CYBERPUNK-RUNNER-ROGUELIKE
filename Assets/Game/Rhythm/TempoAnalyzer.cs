@@ -10,6 +10,7 @@ namespace Neon.Rhythm
         int count;
         double previous, slow, fast;
         public double Bpm { get; private set; }
+        public int Samples=>count;
         public double Phase { get; private set; }
         public double Confidence { get; private set; }
         public double Intensity => fast;

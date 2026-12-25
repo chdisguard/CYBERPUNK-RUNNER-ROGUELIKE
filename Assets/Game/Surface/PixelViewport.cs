@@ -18,11 +18,17 @@ namespace Neon.Surface
             Resize();
         }
 
-        public void Resize()
+        float zoom=1,drop;
+        public Vector2 HudPoint(Vector2 p)=>Pivot+(p-Pivot+Vector2.up*drop)/zoom;
+        static readonly Vector2 Pivot=new(102,186);
+        public float HudScale=>1/zoom;
+        public void Resize(float factor=1,float vertical=0)
         {
-            camera.orthographicSize=270f/64;
+            zoom=factor;drop=vertical;
+            camera.orthographicSize=270f/(64*zoom);
             float width=270f*camera.aspect;
-            camera.transform.position=new Vector3((Mathf.Round(width*.5f)-240)/32,0,-10);
+            var middle=HudPoint(new Vector2(width*.5f,135));
+            camera.transform.position=new Vector3((middle.x-240)/32,(135-middle.y)/32,-10);
         }
 
         public Vector2 Aim(Vector2 mouse)

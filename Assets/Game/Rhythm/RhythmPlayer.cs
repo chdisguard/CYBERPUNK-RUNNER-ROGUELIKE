@@ -14,6 +14,7 @@ namespace Neon.Rhythm
         public bool showPanel;
         public bool manualStart;
         public bool repeat;
+        public float Progress=>preparing && world?world.Progress:0;
         public bool Busy => loading || preparing;
         public bool Paused => paused;
         public string Status => status;
@@ -40,16 +41,29 @@ namespace Neon.Rhythm
         public int Meter { get; private set; }
         public int Subdivision { get; private set; }
         public double Position { get; private set; }
-        public double Intensity => analysis?.Intensity ?? 0;
+        public double Intensity => stream?.LevelAt(Position) ?? 0;
         public double Confidence { get; private set; }
         public double Tempo => grid?.Bpm ?? bpm;
         AudioSource source;
         AudioClip owned;
         BeatGrid grid;
-        TempoAnalyzer analysis;
+        TrackTempo Timeline=>Events.Map?.timeline;
+        TempoStream stream;
         float[] buffer;
-        int cursor, frames;
-        double start, nextEstimate, lastMarker;
+        int cursor,marker,revision;
+        double start;
+
+        public double BeatPosition
+        {
+            get
+            {
+                if(Timeline!=null)return Timeline.Beat(Position);
+                var p=Events.Current;
+                if(p.Bar==0)return 0;
+                return (p.Bar-1)*Meter+p.Beat-1+(p.Step-1.0)/Subdivision+(Position-p.Seconds)*p.Bpm/60;
+            }
+        }
+        public double TimingErrorMs=>Math.IEEERemainder(BeatPosition,1)*60000/Tempo;
         bool paused, loading;
         string status = "";
 
@@ -116,48 +130,58 @@ namespace Neon.Rhythm
             Events.ResetTrack();
             paused = false;
             Position = cursor = 0;
-            lastMarker = 0;
-            analysis = null;
-            Confidence = 0;
-            status = clip ? (string.IsNullOrEmpty(clip.name) ? "Local track" : clip.name) : "Silent clock";
-            if (clip && clip.loadType == AudioClipLoadType.DecompressOnLoad)
+            stream=null;
+            buffer=null;
+            marker=revision=0;
+            Confidence=0;
+            Meter=beatsPerBar;
+            Subdivision=stepsPerBeat;
+            Lap=0;
+            First=firstBeatSeconds;
+            grid=null;
+            status=clip?(string.IsNullOrEmpty(clip.name)?"Local track":clip.name):"Silent clock";
+            if(clip && clip.loadType==AudioClipLoadType.DecompressOnLoad)
             {
-                frames = Math.Max(1, clip.frequency / 100);
-                buffer = new float[frames * clip.channels];
-                analysis = new TempoAnalyzer((double)frames / clip.frequency, windowSeconds);
-                Scan(windowSeconds, false);
-                Estimate();
+                stream=CreateStream(clip);
+                if(world && world.enabled)
+                {
+                    preparing=true;
+                    preparation=StartCoroutine(Prepare(clip,stream));
+                    return;
+                }
+                Prime(clip);
             }
-            else if (clip) status = "Set Decompress On Load for analysis";
-            bool detected = automatic && Confidence >= confidenceThreshold;
-            double initialPhase = analysis?.Phase ?? 0;
-            Meter = beatsPerBar;
-            Subdivision = stepsPerBeat;
-            Lap = 0;
-            First = detected ? analysis.Phase : firstBeatSeconds;
-            grid = new BeatGrid(First,
-                detected ? analysis.Bpm : bpm, beatsPerBar, stepsPerBeat);
-            grid.Tick += Events.Receive;
-            // Rewind the analysis window so preview events start at the beginning.
-            if (analysis != null)
-            {
-                cursor = 0;
-                analysis = new TempoAnalyzer((double)frames / clip.frequency, windowSeconds);
-            }
-            nextEstimate = windowSeconds;
-            if (analysis != null && world && world.enabled)
-            {
-                preparing = true;
-                preparation = StartCoroutine(Prepare(clip, detected ? initialPhase : firstBeatSeconds));
-            }
-            else Schedule(clip);
+            else if(clip)status="Set Decompress On Load for analysis";
+            StartGrid(Confidence>=confidenceThreshold && automatic && stream!=null?stream.Bpm:bpm);
+            Schedule(clip);
         }
 
-        IEnumerator Prepare(AudioClip clip, double first)
+        TempoStream CreateStream(AudioClip clip)=>new TempoStream(clip.frequency,windowSeconds,
+            minimumBpm,maximumBpm,bpm,confidenceThreshold,contrastThreshold);
+
+        void StartGrid(double tempo)
         {
-            yield return world.Prepare(clip,first,grid.Bpm,Meter,Events);
-            preparing = false;
-            if (Events.Map == null) status = "Analysis unavailable";
+            grid=new BeatGrid(First,tempo,Meter,Subdivision,Timeline);
+            grid.Tick+=Events.Receive;
+        }
+
+        IEnumerator Prepare(AudioClip clip,TempoStream active)
+        {
+            yield return world.Prepare(clip,firstBeatSeconds,bpm,Meter,Events,active,automatic);
+            if(Timeline!=null)
+            {
+                First=Timeline.First;
+                Confidence=Timeline.ConfidenceAt(0);
+                StartGrid(60/(Timeline.Seconds(1)-First));
+            }
+            else
+            {
+                status="Analysis unavailable";
+                stream=CreateStream(clip);
+                Prime(clip);
+                StartGrid(automatic && Confidence>=confidenceThreshold && stream!=null?stream.Bpm:bpm);
+            }
+            preparing=false;
             Schedule(clip);
         }
 
@@ -169,37 +193,31 @@ namespace Neon.Rhythm
             if (clip) source.PlayScheduled(start);
         }
 
-        void Scan(double until, bool preview)
+        void Prime(AudioClip clip)
         {
-            var clip = source.clip;
-            int end = (int)Math.Min(clip.samples, until * clip.frequency);
-            while (cursor + frames <= end)
-            {
-                if (!clip.GetData(buffer, cursor))
-                {
-                    status = "PCM unavailable - manual grid";
-                    analysis = null;
-                    return;
-                }
-                double power = 0;
-                foreach (float sample in buffer) power += sample * sample;
-                analysis.Push(Math.Sqrt(power / buffer.Length));
-                cursor += frames;
-                double t = (double)cursor / clip.frequency;
-                double ratio = analysis.Contrast;
-                if (preview && t > 3 && t - lastMarker > 1 && analysis.Intensity > 0.001 &&
-                    (ratio > contrastThreshold || ratio < 1 / contrastThreshold))
-                {
-                    lastMarker = t;
-                    Events.Preview(t, ratio > 1);
-                }
-            }
+            cursor=revision=0;
+            buffer=new float[stream.Frames*clip.channels];
+            Scan(windowSeconds);
+            Confidence=stream?.Confidence??0;
+            revision=stream?.Revision??0;
+            if(automatic && Confidence>=confidenceThreshold && stream!=null)First=stream.Phase;
         }
 
-        void Estimate()
+        void Scan(double until)
         {
-            analysis?.Estimate(minimumBpm, maximumBpm, bpm);
-            Confidence = analysis?.Confidence ?? 0;
+            var clip=source.clip;
+            int end=(int)Math.Min(clip.samples,until*clip.frequency);
+            while(cursor+stream.Frames<=end)
+            {
+                if(!clip.GetData(buffer,cursor))
+                {
+                    status="PCM unavailable - manual grid";
+                    stream=null;
+                    return;
+                }
+                stream.Push(buffer,0,stream.Frames,clip.channels);
+                cursor+=stream.Frames;
+            }
         }
 
         void Update()
@@ -216,27 +234,29 @@ namespace Neon.Rhythm
                 Lap += loops;
                 time -= length*loops;
                 start += length*loops;
-                cursor = 0;
-                nextEstimate = windowSeconds;
-                lastMarker = 0;
-                if (analysis != null)
-                    analysis = new TempoAnalyzer((double)frames/clip.frequency,windowSeconds);
-                grid = new BeatGrid(First, grid.Bpm, Meter, Subdivision);
-                grid.Tick += Events.Receive;
+                marker=0;
+                if(Timeline==null && stream!=null)
+                {
+                    stream=CreateStream(clip);
+                    Prime(clip);
+                }
+                StartGrid(Timeline!=null?60/(Timeline.Seconds(1)-First):
+                    automatic && stream!=null && Confidence>=confidenceThreshold?stream.Bpm:bpm);
                 Events.Rewind();
             }
             Position = Math.Min(time, length);
-            if (analysis != null)
+            if(Timeline!=null)Confidence=Timeline.ConfidenceAt(Position);
+            else if(stream!=null)
             {
-                Scan(Position + previewSeconds, true);
-                if (Position + previewSeconds >= nextEstimate)
+                Scan(Position+previewSeconds);
+                if(stream!=null && revision!=stream.Revision)
                 {
-                    nextEstimate = Position + previewSeconds + 1;
-                    Estimate();
-                    if (analysis != null && !(repeat && Events.Map != null) && automatic && Confidence >= confidenceThreshold)
-                        grid.Follow(analysis.Bpm, analysis.Phase);
+                    revision=stream.Revision;
+                    Confidence=stream.Confidence;
+                    if(automatic && Confidence>=confidenceThreshold)grid.Follow(stream.Bpm,stream.Phase);
                 }
             }
+            stream?.Preview(Position+previewSeconds,ref marker,Events);
             Events.Sample(Position);
             grid.Advance(Position);
             if (time >= length) { grid = null; status = "Finished"; }

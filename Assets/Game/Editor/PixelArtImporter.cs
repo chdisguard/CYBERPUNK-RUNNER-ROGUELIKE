@@ -13,6 +13,8 @@ internal sealed class PixelArtImporter : AssetPostprocessor
             || !texture.importSettingsMissing)
             return;
 
+        if(assetPath.StartsWith("Assets/Game/PixelArt/Resources/Sprites/Regions/",StringComparison.Ordinal))
+            texture.maxTextureSize = 4096;
         texture.textureType = TextureImporterType.Sprite;
         texture.spriteImportMode = SpriteImportMode.Single;
         texture.spritePixelsPerUnit = 32f;

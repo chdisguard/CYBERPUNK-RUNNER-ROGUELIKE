@@ -38,6 +38,19 @@ namespace Neon.Rhythm
             Drive = 1, Energy = 1, Attack = 1, Bass = 1, Brightness = 1, Tension = 1, Valence = 1
         };
         readonly Atmosphere[] curve;
+        readonly float[] transients;
+        internal readonly TrackTempo timeline;
+        readonly double origin;
+        public double Seconds(double beat)=>timeline?.Seconds(beat)??(origin+beat*beatSeconds);
+        public double Beat(double time)=>timeline?.Beat(time)??((time-origin)/beatSeconds);
+        public float Accent(double time)
+        {
+            int center=(int)Math.Round(time/hop);
+            float peak=0;
+            for(int i=Math.Max(0,center-1);i<=Math.Min(center+1,transients.Length-1);i++)
+                peak=Math.Max(peak,transients[i]);
+            return peak;
+        }
         readonly double hop;
         public readonly double Duration;
         public readonly IReadOnlyList<Phrase> Phrases;
@@ -45,8 +58,11 @@ namespace Neon.Rhythm
         internal MusicMap(List<SoundFrame> frames, double dt, double duration, double first,
             double bar, int meter, int minBars, int maxBars, float match, float smooth,
             float energyWeight, float attackWeight, float bassWeight, float tensionWeight,
-            Atmosphere? variationWeights = null)
+            Atmosphere? variationWeights = null, TrackTempo timeline=null)
         {
+            this.timeline=timeline;
+            origin=first;
+            transients=new float[frames.Count];
             beatSeconds = bar/meter;
             barSeconds = bar;
             weights = variationWeights ?? EqualWeights;
@@ -74,6 +90,7 @@ namespace Neon.Rhythm
                 };
                 a.Drive = (energyWeight*a.Energy + attackWeight*a.Attack +
                     bassWeight*a.Bass + tensionWeight*a.Tension)/weight;
+                transients[i]=a.Attack;
                 curve[i] = i == 0 ? a : Atmosphere.Mix(curve[i-1],a,alpha);
             }
             // Zero-phase smoothing avoids shifting peaks into the next phrase.
@@ -82,7 +99,7 @@ namespace Neon.Rhythm
             driveArea = new double[curve.Length];
             for (int i = 1; i < curve.Length; i++)
                 driveArea[i] = driveArea[i-1] + dt*.5*(curve[i-1].Drive+curve[i].Drive);
-            Phrases = PhraseMatcher.Find(frames,dt,duration,first,bar,meter,minBars,maxBars,match);
+            Phrases = PhraseMatcher.Find(frames,dt,duration,first,bar,meter,minBars,maxBars,match,timeline);
         }
 
         public Atmosphere Evaluate(double seconds)

@@ -23,16 +23,19 @@ namespace Neon.Rhythm
         readonly int beats, steps;
         int bar = 1, beat = 1, step = 1;
         double next, bpm;
+        readonly TrackTempo timeline;
+        public double NextSeconds=>next;
         double? phase;
         public double TargetBpm { get; set; }
         public double Bpm => bpm;
         public event Action<Pulse> Tick;
 
-        public BeatGrid(double first, double tempo, int beats, int steps)
+        public BeatGrid(double first, double tempo, int beats, int steps, TrackTempo timeline=null)
         {
             if (!(tempo > 0) || beats < 1 || steps < 1)
                 throw new ArgumentOutOfRangeException();
-            next = first;
+            this.timeline=timeline;
+            next = timeline?.First ?? first;
             bpm = TargetBpm = tempo;
             this.beats = beats;
             this.steps = steps;
@@ -48,7 +51,12 @@ namespace Neon.Rhythm
         {
             while (next <= time + 1e-8)
             {
-                if (beat == 1 && step == 1 && TargetBpm > 0 && !double.IsInfinity(TargetBpm))
+                if(timeline!=null)
+                {
+                    int n=(bar-1)*beats+beat-1;
+                    bpm=60/(timeline.Seconds(n+1)-timeline.Seconds(n));
+                }
+                else if (beat == 1 && step == 1 && TargetBpm > 0 && !double.IsInfinity(TargetBpm))
                 {
                     bpm = TargetBpm;
                     // Correct drift over the coming bar without moving the current tick.

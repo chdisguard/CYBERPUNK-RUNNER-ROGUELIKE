@@ -11,7 +11,7 @@ public static class WindowsBuild
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
             throw new BuildFailedException("Exit Play Mode before building.");
-        const string output = "Builds/Windows/CyberpunkRunner.exe";
+        const string output = "Builds/Windows/NeoRunner.exe";
         Directory.CreateDirectory(Path.GetDirectoryName(output));
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {

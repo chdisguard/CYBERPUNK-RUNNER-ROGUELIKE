@@ -1,4 +1,4 @@
-# Киберпанк-рогалик
+# NeoRunner
 
 Проект Unity 6000.5.9f1. Основная сцена — Assets/Scenes/SampleScene.unity.
 
@@ -12,6 +12,8 @@
 Build-Windows.cmd "D:\Unity\6000.5.9f1\Editor\Unity.exe"
 ~~~
 
-Результат — Builds/Windows/CyberpunkRunner.exe. Для передачи игры скопируй всю папку Windows вместе с соседними файлами и каталогом данных. Журнал командной сборки — Logs/Build-Windows.log.
+Результат — Builds/Windows/NeoRunner.exe. Для передачи игры скопируй всю папку Windows вместе с соседними файлами и каталогом данных. Журнал командной сборки — Logs/Build-Windows.log.
 
 Документация находится в Docs. [Инструкция для художника](Assets/Game/Art/README.md).
+
+[Как устроены музыкальное ядро и режиссура](Docs/Архитектура.md)

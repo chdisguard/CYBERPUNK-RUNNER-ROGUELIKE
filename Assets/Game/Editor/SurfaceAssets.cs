@@ -10,9 +10,14 @@ using System.Reflection;
 public static class SurfaceAssets
 {
     const string Root="Assets/Game/";
-    const string Art=Root+"PixelArt/Resources/Surface/";
+    const string Art=Root+"PixelArt/Resources/Sprites/Enemies/";
     const string Units=Root+"Resources/Runners/";
-    static Sprite Frame(string n)=>AssetDatabase.LoadAssetAtPath<Sprite>(Art+n+".png");
+    static Sprite Frame(string n)
+    {
+        string kind=n.TrimEnd("0123456789".ToCharArray());
+        if(kind=="Wreck")kind="Truck";
+        return AssetDatabase.LoadAssetAtPath<Sprite>(Art+kind+"/"+n+".png");
+    }
 
     [MenuItem("Tools/Surface/Create missing assets")]
     public static void Bake()
@@ -39,7 +44,8 @@ public static class SurfaceAssets
             sr.sprite=Frame(k+"0");
             if (!sr.sprite) { Object.DestroyImmediate(go); throw new System.Exception("Missing "+k); }
             if(k==Kind.Truck) skin.broken=new[]{Frame("Wreck0"),Frame("Wreck1"),Frame("Wreck2"),Frame("Wreck3")};
-            string name=Root+"Animations/"+k;
+            Directory.CreateDirectory(Root+"Animations/"+k);
+            string name=Root+"Animations/"+k+"/"+k;
             var controller=AssetDatabase.LoadAssetAtPath<AnimatorController>(name+".controller");
             if(!controller)
             {

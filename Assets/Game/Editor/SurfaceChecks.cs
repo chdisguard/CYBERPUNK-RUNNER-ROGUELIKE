@@ -9,7 +9,7 @@ internal static class SurfaceChecks
     {
         foreach(Kind k in System.Enum.GetValues(typeof(Kind)))
             if(k<Kind.Bolt && !Resources.Load<GameObject>("Runners/"+k))Debug.LogError("Missing "+k);
-        if(!Resources.Load<AudioClip>("Sound/Skyline"))Debug.LogError("Missing soundtrack");
+        if(!Resources.Load<AudioClip>("Sound/Music/Skyline"))Debug.LogError("Missing soundtrack");
     }
 
     [MenuItem("Tools/Surface/Check combat")]
@@ -30,7 +30,9 @@ internal static class SurfaceChecks
         Require(hero.Sliding && hero.Cutting,"Dive to slide");
         hero.Motion.Jump(b);
         hero.Advance(.68f);hero.Slash();
-        hero.Advance(.96f);hero.Slash();
+        Require(hero.Swing==1,"Sword recovery");
+        hero.Advance(1.41f);hero.Slash();
+        hero.Advance(2.42f);hero.Slash();
         Require(hero.Jumping && hero.Combo==3,"Slide jump and combo");
         var laser=new Encounter(new Pattern(Kind.Laser,4,b,0,0,4,1),0,b);
         hero=new Runner(b,0);
@@ -47,12 +49,14 @@ internal static class SurfaceChecks
         Require(shell.Resume(16,task) && shell.Actors[0].Health==2,"Persistent shell");
         var director=new Conductor(b,4,new SurfacePacing.Mode(0,0,0,.24f,3),71);
         var live=new System.Collections.Generic.List<Encounter>();
+        var grid=new SurfaceScore(4,1,new SurfacePacing.Direction());
         var first=new Pattern[32];
         int total=0,changed=0;
         for(int i=0;i<64;i++)
         {
             int k=i%32;
-            var p=director.Next(i,1,k,.7f,120,null,0,1,live,32);
+            director.Prepare(i,grid,.7f,120);
+            if(!director.Take(i,live,out _,out var p))continue;
             if(i<32){first[k]=p;continue;}
             if(first[k].Length==0 || first[k].Main>=Kind.Bolt)continue;
             total++;
